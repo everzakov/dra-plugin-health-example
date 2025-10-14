@@ -35,6 +35,9 @@ const (
 	NodeNameEnvName      = "NODE_NAME"
 	DeviceNumber         = 4
 	CDIPath              = "/var/run/cdi"
+
+	MountPath     = "/var/run/driver-mounts/"
+	ContainerPath = "/opt/exampmle-dir"
 )
 
 type DeviceHealthEvent struct {
@@ -71,6 +74,18 @@ func (d *draPlugin) PrepareResourceClaims(ctx context.Context, claims []*resourc
 			if res.Driver != DRAPluginName {
 				continue
 			}
+
+			mountedDir, err := os.MkdirTemp(MountPath, res.Device)
+			if err != nil {
+				prepareResult.Err = err
+				break
+			}
+
+			err = os.WriteFile(path.Join(mountedDir, "check.txt"), []byte("Hello, world\n"), 0660)
+			if err != nil {
+				prepareResult.Err = err
+				break
+			}
 			spec := cdispec.Spec{
 				Version: cdispec.CurrentVersion,
 				Kind:    CDIDeviceName,
@@ -80,6 +95,17 @@ func (d *draPlugin) PrepareResourceClaims(ctx context.Context, claims []*resourc
 						ContainerEdits: cdispec.ContainerEdits{
 							Env: []string{
 								"Check=True",
+							},
+							Mounts: []*cdispec.Mount{
+								{
+									HostPath:      mountedDir,
+									ContainerPath: ContainerPath,
+									Type:          "bind",
+									Options: []string{
+										"rw",
+										"bind",
+									},
+								},
 							},
 						},
 					},

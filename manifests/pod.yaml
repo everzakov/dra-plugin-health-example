@@ -3,6 +3,7 @@ kind: Pod
 metadata:
   name: example-pod
 spec:
+  hostUsers: false
   resourceClaims:
   - name: example-claim
     resourceClaimName: example-claim

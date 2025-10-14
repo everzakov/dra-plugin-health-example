@@ -34,6 +34,8 @@ spec:
           mountPath: /var/lib/kubelet/plugins
         - name: cdi
           mountPath: /var/run/cdi
+        - name: mount-dir
+          mountPath: /var/run/driver-mounts
       volumes:
       - name: plugins-registry
         hostPath:
@@ -46,4 +48,8 @@ spec:
       - name: cdi
         hostPath:
           path: /var/run/cdi
+          type: DirectoryOrCreate
+      - name: mount-dir
+        hostPath:
+          path: /var/run/driver-mounts
           type: DirectoryOrCreate
