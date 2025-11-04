@@ -68,23 +68,15 @@ func (d *draPlugin) PrepareResourceClaims(ctx context.Context, claims []*resourc
 	result = make(map[types.UID]kubeletplugin.PrepareResult)
 
 	var deviceHealth []DeviceHealthEvent
+
+	var uid uint32 = 0
+	var gid uint32 = 0
+
 	for _, claim := range claims {
 		var prepareResult kubeletplugin.PrepareResult
 		for _, res := range claim.Status.Allocation.Devices.Results {
 			if res.Driver != DRAPluginName {
 				continue
-			}
-
-			mountedDir, err := os.MkdirTemp(MountPath, res.Device)
-			if err != nil {
-				prepareResult.Err = err
-				break
-			}
-
-			err = os.WriteFile(path.Join(mountedDir, "check.txt"), []byte("Hello, world\n"), 0660)
-			if err != nil {
-				prepareResult.Err = err
-				break
 			}
 			spec := cdispec.Spec{
 				Version: cdispec.CurrentVersion,
@@ -96,15 +88,16 @@ func (d *draPlugin) PrepareResourceClaims(ctx context.Context, claims []*resourc
 							Env: []string{
 								"Check=True",
 							},
-							Mounts: []*cdispec.Mount{
+							DeviceNodes: []*cdispec.DeviceNode{
 								{
-									HostPath:      mountedDir,
-									ContainerPath: ContainerPath,
-									Type:          "bind",
-									Options: []string{
-										"rw",
-										"bind",
-									},
+									Path:        "/dev/another_urandom",
+									HostPath:    "/dev/another_urandom",
+									Type:        "c",
+									Major:       1,
+									Minor:       9,
+									UID:         ptr.To(uid),
+									GID:         ptr.To(gid),
+									Permissions: "rwm",
 								},
 							},
 						},
