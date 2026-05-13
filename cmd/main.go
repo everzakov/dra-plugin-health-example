@@ -71,6 +71,7 @@ func (d *draPlugin) PrepareResourceClaims(ctx context.Context, claims []*resourc
 
 	var uid uint32 = 0
 	var gid uint32 = 0
+	var fileMode os.FileMode = 0o660
 
 	for _, claim := range claims {
 		var prepareResult kubeletplugin.PrepareResult
@@ -98,6 +99,7 @@ func (d *draPlugin) PrepareResourceClaims(ctx context.Context, claims []*resourc
 									UID:         ptr.To(uid),
 									GID:         ptr.To(gid),
 									Permissions: "rwm",
+									FileMode: ptr.To(fileMode),
 								},
 							},
 						},
