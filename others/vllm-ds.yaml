@@ -1,0 +1,73 @@
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: single-gpu
+spec:
+  spec:
+    devices:
+      requests:
+      - name: gpu
+        exactly:
+          deviceClassName: gpu.nvidia.com
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen3-4b
+  namespace: default
+  labels:
+    app: qwen3-4b
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: qwen3-4b
+  template:
+    metadata:
+      labels:
+        app: qwen3-4b
+    spec:
+      hostUsers: false
+      resourceClaims:
+      - name: gpu0
+        resourceClaimTemplateName: single-gpu
+      volumes:
+      - name: cache-volume
+        hostPath:
+          path: /opt/model/Qwen3-4B/
+          type: DirectoryOrCreate
+      - name: bench-volume
+        hostPath:
+          path: /opt/model/data/
+          type: DirectoryOrCreate
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: "2Gi"
+      containers:
+      - name: qwen3-4b
+        image: vllm/vllm-openai:latest
+        imagePullPolicy: IfNotPresent
+        command: ["/bin/sh", "-c"]
+        args: [
+          vllm serve  /opt/model/Qwen3-4B/ --trust-remote-code --enable-chunked-prefill --max-model-len 16384 --max_num_batched_tokens 1024 --served-model-name Qwen3-4b
+        ]
+        ports:
+        - containerPort: 8000
+        resources:
+          limits:
+            cpu: "10"
+            memory: 20G
+          requests:
+            cpu: "2"
+            memory: 6G
+          claims:
+          - name: gpu0
+        volumeMounts:
+        - mountPath: /opt/model/Qwen3-4B/
+          name: cache-volume
+        - mountPath: /opt/model/data/
+          name: bench-volume
+        - name: shm
+          mountPath: /dev/shm

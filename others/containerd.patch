@@ -1,0 +1,161 @@
+diff --git a/go.sum b/go.sum
+index 618876497..228bdbc30 100644
+--- a/go.sum
++++ b/go.sum
+@@ -596,7 +596,5 @@ sigs.k8s.io/structured-merge-diff/v6 v6.3.2 h1:kwVWMx5yS1CrnFWA/2QHyRVJ8jM6dBA80
+ sigs.k8s.io/structured-merge-diff/v6 v6.3.2/go.mod h1:M3W8sfWvn2HhQDIbGWj3S099YozAsymCo/wrT5ohRUE=
+ sigs.k8s.io/yaml v1.6.0 h1:G8fkbMSAFqgEFgh4b1wmtzDnioxFCUgTZhlbj5P9QYs=
+ sigs.k8s.io/yaml v1.6.0/go.mod h1:796bPqUfzR/0jLAl6XjHl3Ck7MiyVv8dbTdyT3/pMf4=
+-tags.cncf.io/container-device-interface v1.1.0 h1:RnxNhxF1JOu6CJUVpetTYvrXHdxw9j9jFYgZpI+anSY=
+-tags.cncf.io/container-device-interface v1.1.0/go.mod h1:76Oj0Yqp9FwTx/pySDc8Bxjpg+VqXfDb50cKAXVJ34Q=
+ tags.cncf.io/container-device-interface/specs-go v1.1.0 h1:QRZVeAceQM+zTZe12eyfuJuuzp524EKYwhmvLd+h+yQ=
+ tags.cncf.io/container-device-interface/specs-go v1.1.0/go.mod h1:u86hoFWqnh3hWz3esofRFKbI261bUlvUfLKGrDhJkgQ=
+diff --git a/vendor/tags.cncf.io/container-device-interface/pkg/cdi/container-edits.go b/vendor/tags.cncf.io/container-device-interface/pkg/cdi/container-edits.go
+index f498049c6..387219f53 100644
+--- a/vendor/tags.cncf.io/container-device-interface/pkg/cdi/container-edits.go
++++ b/vendor/tags.cncf.io/container-device-interface/pkg/cdi/container-edits.go
+@@ -42,6 +42,9 @@ const (
+ 	PoststartHook = "poststart"
+ 	// PoststopHook is the name of the OCI "poststop" hook.
+ 	PoststopHook = "poststop"
++
++	// NoPermissions requests empty cgroup permissions for a device.
++	NoPermissions = "none"
+ )
+ 
+ var (
+@@ -106,8 +109,11 @@ func (e *ContainerEdits) Apply(spec *oci.Spec) error {
+ 
+ 		if dev.Type == "b" || dev.Type == "c" {
+ 			access := d.Permissions
+-			if access == "" {
++			switch access {
++			case "":
+ 				access = "rwm"
++			case NoPermissions:
++				access = ""
+ 			}
+ 			specgen.AddLinuxResourcesDevice(true, dev.Type, &dev.Major, &dev.Minor, access)
+ 		}
+@@ -123,8 +129,15 @@ func (e *ContainerEdits) Apply(spec *oci.Spec) error {
+ 
+ 	if len(e.Mounts) > 0 {
+ 		for _, m := range e.Mounts {
++			mnt := &Mount{m}
++
+ 			specgen.RemoveMount(m.ContainerPath)
+-			specgen.AddMount((&Mount{m}).toOCI())
++
++			if !specHasUserNamespace(spec) {
++				specgen.AddMount(mnt.toOCI())
++			} else {
++				specgen.AddMount(mnt.toOCI(withIDMapForBindMount()))
++			}
+ 		}
+ 		sortMounts(&specgen)
+ 	}
+@@ -354,12 +367,14 @@ func (d *DeviceNode) Validate() error {
+ 	if _, ok := validTypes[d.Type]; !ok {
+ 		return fmt.Errorf("device %q: invalid type %q", d.Path, d.Type)
+ 	}
+-	for _, bit := range d.Permissions {
+-		if bit != 'r' && bit != 'w' && bit != 'm' {
+-			return fmt.Errorf("device %q: invalid permissions %q",
+-				d.Path, d.Permissions)
+-		}
++	switch {
++	case d.Permissions == "":
++	case d.Permissions == NoPermissions:
++	case strings.Trim(d.Permissions, "rwm") != "":
++		return fmt.Errorf("device %q: invalid permissions %q",
++			d.Path, d.Permissions)
+ 	}
++
+ 	return nil
+ }
+ 
+@@ -465,3 +480,16 @@ func (m orderedMounts) Swap(i, j int) {
+ func (m orderedMounts) parts(i int) int {
+ 	return strings.Count(filepath.Clean(m[i].Destination), string(os.PathSeparator))
+ }
++
++// specHasUserNamespace returns true if the OCI Spec has a Linux UserNamespace.
++func specHasUserNamespace(spec *oci.Spec) bool {
++	if spec == nil || spec.Linux == nil {
++		return false
++	}
++	for _, ns := range spec.Linux.Namespaces {
++		if ns.Type == oci.UserNamespace {
++			return true
++		}
++	}
++	return false
++}
+diff --git a/vendor/tags.cncf.io/container-device-interface/pkg/cdi/oci.go b/vendor/tags.cncf.io/container-device-interface/pkg/cdi/oci.go
+index f37499fcf..68ffafe9e 100644
+--- a/vendor/tags.cncf.io/container-device-interface/pkg/cdi/oci.go
++++ b/vendor/tags.cncf.io/container-device-interface/pkg/cdi/oci.go
+@@ -30,14 +30,46 @@ func (h *Hook) toOCI() spec.Hook {
+ 	}
+ }
+ 
++// Additional OCI mount option to apply to injected mounts.
++type ociMountOption func(*spec.Mount)
++
++// withIDMapForBindMount adds any necessary ID mapping options for a bind mount.
++func withIDMapForBindMount() ociMountOption {
++	return func(m *spec.Mount) {
++		option := ""
++		if m.Type == "bind" {
++			option = "idmap"
++		}
++
++		for _, o := range m.Options {
++			switch o {
++			case "idmap", "ridmap":
++				return
++			case "bind":
++				option = "idmap"
++			case "rbind":
++				option = "ridmap"
++			}
++		}
++
++		if option != "" {
++			m.Options = append(m.Options, option)
++		}
++	}
++}
++
+ // toOCI returns the opencontainers runtime Spec Mount for this Mount.
+-func (m *Mount) toOCI() spec.Mount {
+-	return spec.Mount{
++func (m *Mount) toOCI(options ...ociMountOption) spec.Mount {
++	om := spec.Mount{
+ 		Source:      m.HostPath,
+ 		Destination: m.ContainerPath,
+ 		Options:     m.Options,
+ 		Type:        m.Type,
+ 	}
++	for _, o := range options {
++		o(&om)
++	}
++	return om
+ }
+ 
+ // toOCI returns the opencontainers runtime Spec LinuxDevice for this DeviceNode.
+diff --git a/vendor/tags.cncf.io/container-device-interface/pkg/cdi/spec-dirs.go b/vendor/tags.cncf.io/container-device-interface/pkg/cdi/spec-dirs.go
+index b192f962c..df64c2197 100644
+--- a/vendor/tags.cncf.io/container-device-interface/pkg/cdi/spec-dirs.go
++++ b/vendor/tags.cncf.io/container-device-interface/pkg/cdi/spec-dirs.go
+@@ -43,6 +43,10 @@ var (
+ 
+ // WithSpecDirs returns an option to override the CDI Spec directories.
+ func WithSpecDirs(dirs ...string) Option {
++	// If no spec dirs are specified use the default spec dirs.
++	if len(dirs) == 0 {
++		return WithSpecDirs(DefaultSpecDirs...)
++	}
+ 	return func(c *Cache) {
+ 		specDirs := make([]string, len(dirs))
+ 		for i, dir := range dirs {
