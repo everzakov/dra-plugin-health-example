@@ -9,6 +9,7 @@ import (
 	"io/ioutil"
 	"os"
 	"path"
+	"slices"
 	"sync"
 
 	grpc "google.golang.org/grpc"
@@ -61,6 +62,33 @@ type draPlugin struct {
 	drahealthv1alpha1.UnimplementedDRAResourceHealthServer
 }
 
+type Config struct {
+	DevicePath    string `json:"devicePath"`
+	HostPath      string `json:"hostPath"`
+	ContainerPath string `json:"containerPath"`
+}
+
+func (d *draPlugin) getConfig(ctx context.Context, request string, claim *resourceapi.ResourceClaim) (Config, error) {
+	resultConfig := Config{
+		ContainerPath: ContainerPath,
+	}
+	for _, config := range claim.Spec.Devices.Config {
+		if config.Opaque.Driver != DRAPluginName {
+			continue
+		}
+		if len(config.Requests) == 0 || slices.Contains(config.Requests, request) {
+			data := config.DeviceConfiguration.Opaque.Parameters.Raw
+			fmt.Println(string(data))
+			err := json.Unmarshal(data, &resultConfig)
+			if err != nil {
+				return Config{}, err
+			}
+		}
+	}
+	fmt.Println(resultConfig)
+	return resultConfig, nil
+}
+
 func (d *draPlugin) PrepareResourceClaims(ctx context.Context, claims []*resourceapi.ResourceClaim) (result map[types.UID]kubeletplugin.PrepareResult, err error) {
 	d.Lock()
 	defer d.Unlock()
@@ -69,8 +97,6 @@ func (d *draPlugin) PrepareResourceClaims(ctx context.Context, claims []*resourc
 
 	var deviceHealth []DeviceHealthEvent
 
-	var uid uint32 = 0
-	var gid uint32 = 0
 	var fileMode os.FileMode = 0o660
 
 	for _, claim := range claims {
@@ -79,31 +105,61 @@ func (d *draPlugin) PrepareResourceClaims(ctx context.Context, claims []*resourc
 			if res.Driver != DRAPluginName {
 				continue
 			}
-			spec := cdispec.Spec{
-				Version: cdispec.CurrentVersion,
-				Kind:    CDIDeviceName,
-				Devices: []cdispec.Device{
-					{
-						Name: res.Device,
-						ContainerEdits: cdispec.ContainerEdits{
-							Env: []string{
-								"Check=True",
-							},
-							DeviceNodes: []*cdispec.DeviceNode{
-								{
-									Path:        "/dev/another_urandom",
-									HostPath:    "/dev/another_urandom",
-									Type:        "c",
-									Major:       1,
-									Minor:       9,
-									UID:         ptr.To(uid),
-									GID:         ptr.To(gid),
-									Permissions: "rwm",
-									FileMode: ptr.To(fileMode),
-								},
-							},
+			request := res.Request
+			config, err := d.getConfig(ctx, request, claim)
+			if err != nil {
+				prepareResult.Err = err
+				break
+			}
+			deviceCDI := cdispec.Device{
+				Name: res.Device,
+				ContainerEdits: cdispec.ContainerEdits{
+					Env: []string{
+						"Check=True",
+					},
+				},
+			}
+			if len(config.DevicePath) > 0 {
+				deviceCDI.ContainerEdits.DeviceNodes = append(deviceCDI.ContainerEdits.DeviceNodes,
+					&cdispec.DeviceNode{
+						Path:        config.DevicePath,
+						HostPath:    config.HostPath,
+						Type:        "c",
+						Permissions: "rwm",
+						FileMode:    ptr.To(fileMode),
+					})
+			} else {
+				mountedDir, err := os.MkdirTemp(MountPath, res.Device)
+				if err != nil {
+					prepareResult.Err = err
+					break
+				}
+
+				err = os.WriteFile(path.Join(mountedDir, "check.txt"), []byte("Hello, world\n"), 0660)
+				if err != nil {
+					prepareResult.Err = err
+					break
+				}
+
+				deviceCDI.ContainerEdits.Mounts = append(deviceCDI.ContainerEdits.Mounts,
+					&cdispec.Mount{
+
+						HostPath:      mountedDir,
+						ContainerPath: config.ContainerPath,
+						Type:          "bind",
+						Options: []string{
+							"rw",
+							"bind",
 						},
 					},
+				)
+
+			}
+			spec := cdispec.Spec{
+				Version: "1.0.0",
+				Kind:    CDIDeviceName,
+				Devices: []cdispec.Device{
+					deviceCDI,
 				},
 			}
 			data, err := json.Marshal(spec)
@@ -255,7 +311,6 @@ func PublishResources(ctx context.Context, plugin *draPlugin, deviceNumber int, 
 					Value: val,
 				},
 			},
-			NodeName: ptr.To(nodeName),
 		})
 	}
 	klog.Info(devices)

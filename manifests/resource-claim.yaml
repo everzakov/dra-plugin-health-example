@@ -10,6 +10,12 @@ spec:
         deviceClassName: dra.example.com
         allocationMode: ExactCount
         count: 1
+    config:
+    - opaque:
+        driver: dra.example.com
+        parameters: 
+          devicePath: /dev/another_urandom
+          hostPath: /dev/urandom
 ---
 apiVersion: resource.k8s.io/v1
 kind: ResourceClaim
@@ -23,3 +29,8 @@ spec:
         deviceClassName: dra.example.com
         allocationMode: ExactCount
         count: 1
+    config:
+    - opaque:
+        driver: dra.example.com
+        parameters: 
+          containerPath: /opt/exampmle-dir

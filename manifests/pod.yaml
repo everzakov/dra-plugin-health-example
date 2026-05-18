@@ -9,7 +9,7 @@ spec:
     resourceClaimName: example-claim
   - name: another-claim
     resourceClaimName: example-claim-1
-  - name: claim-templtate
+  - name: claim-template
     resourceClaimTemplateName: example-template
   containers:
   - name: container1
@@ -32,4 +32,4 @@ spec:
     command: ["sleep", "2000"]
     resources:
       claims:
-      - name: claim-templtate
+      - name: claim-template

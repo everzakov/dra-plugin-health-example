@@ -6,8 +6,13 @@ spec:
   spec:
     devices:
       requests:
-      - name: req-0
+      - name: req-2
         exactly:
           deviceClassName: dra.example.com
           allocationMode: ExactCount
           count: 1
+      config:
+      - opaque:
+          driver: dra.example.com
+          parameters: 
+            containerPath: /opt/exampmle-dir
